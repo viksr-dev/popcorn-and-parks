@@ -972,7 +972,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const nextSaturday = () => { const d = new Date(); d.setDate(d.getDate() + ((6 - d.getDay() + 7) % 7)); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
-const nextFriday = () => { const d = new Date(); d.setDate(d.getDate() + ((5 - d.getDay() + 7) % 7)); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const nextFriday = () => { const wd = (() => { try { const v = JSON.parse(localStorage.getItem("popcorn-parks-movienight") || "{}").day; return Number.isInteger(v) && v >= 0 && v <= 6 ? v : 5; } catch { return 5; } })(); const d = new Date(); d.setDate(d.getDate() + ((wd - d.getDay() + 7) % 7)); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const fmtDate = (iso) => { if (!iso) return ""; const d = new Date(iso + "T12:00:00"); return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }); };
 
 const state = { crew: [], movies: [], acts: [], rotation: { turn: 0 }, loaded: { crew: false, movies: false, acts: false, rotation: false }, open: null, catFilter: "all", sort: "votes", readOnly: false, charts: null, svc: 0, era: "all", famOnly: false, dcLine: "all", dcHide: false, newCharts: null, newSvc: 0, info: {}, aboutOpen: null, aboutBusy: {}, aboutErr: {}, canAsk: false };
@@ -1159,9 +1159,10 @@ function renderMovies() {
       <div class="full" style="display:grid;gap:10px">
       ${aboutPanel(m)}
       ${open && !isNext ? `<div class="inline"><label class="f">Movie night date<input type="date" id="night-${m.id}" value="${nextFriday()}"></label><button class="primary small" type="button" data-act="make-next" data-id="${m.id}">Book it${p ? ` as ${esc(p.name)}'s pick` : ""}</button><button class="ghost small" type="button" data-act="close">Cancel</button></div>` : ""}
+      ${isNext && state.open === "d:" + m.id ? `<div class="inline"><label class="f">Move movie night to<input type="date" id="night-${m.id}" value="${esc(m.night || nextFriday())}"></label><button class="primary small" type="button" data-act="move-night" data-id="${m.id}">Save date</button><button class="ghost small" type="button" data-act="close">Cancel</button></div>` : ""}
       ${open && isNext ? `<div class="inline"><span class="label">How was it?</span>${starsInput("movies", m.id)}<button class="ghost small" type="button" data-act="close">Cancel</button></div>` : ""}
       ${state.readOnly ? "" : `<div class="row">
-        ${isNext ? `<button class="primary small" type="button" data-act="open" data-key="m:${m.id}">We watched it</button><button class="small" type="button" data-act="unnext" data-id="${m.id}">Back to the pile</button>${calLinks(m.title + " (movie night)", m.night, mn.time, Number(m.runtime) || WATCH_INFO[norm(m.title)]?.r || 120, "Movie night: " + m.title)}`
+        ${isNext ? `<button class="primary small" type="button" data-act="open" data-key="m:${m.id}">We watched it</button><button class="small" type="button" data-act="open" data-key="d:${m.id}">📅 Change date</button><button class="small" type="button" data-act="unnext" data-id="${m.id}">Back to the pile</button>${calLinks(m.title + " (movie night)", m.night, mn.time, Number(m.runtime) || WATCH_INFO[norm(m.title)]?.r || 120, "Movie night: " + m.title)}`
                  : `<button class="small" type="button" data-act="open" data-key="m:${m.id}">Make it next</button>`}
         ${aboutButton(m)}${trailerLink(m.title, m.year || WATCH_INFO[norm(m.title)]?.y)}${onPlex(m.title, m.year, "movie") ? plexLink(m.title, m.year, "Plex") : ""}
         <button class="ghost small danger" type="button" data-act="del" data-kind="movies" data-id="${m.id}">Remove</button>
@@ -2162,6 +2163,16 @@ const SNACKS = ["🍿 Popcorn", "🥤 Drinks", "🍫 Treats", "🛋️ Blankets 
 const mn = (() => { try { return { time: "19:00", done: {}, ...JSON.parse(localStorage.getItem(MN_KEY) || "{}") }; } catch { return { time: "19:00", done: {} }; } })();
 const saveMn = () => { try { localStorage.setItem(MN_KEY, JSON.stringify(mn)); } catch {} };
 let mnTimer = null;
+// Movie night day: the date lives on the booked movie (night), so reminders and the day-before
+// push follow it. The weekday is remembered so the next booking starts on the same day.
+function rememberDay(night) { if (/^\d{4}-\d{2}-\d{2}$/.test(night || "")) { mn.day = new Date(night + "T12:00:00").getDay(); saveMn(); } }
+async function moveNight(item, night) {
+  if (!item || !night || item.night === night) return;
+  item.night = night;
+  await store.update(`movies/${item.id}`, { night });
+  rememberDay(night); render();
+  toast(`Movie night moved to ${fmtDate(night)}`);
+}
 // Bedtime timer: when it's up, pause the film in this page and any TV that Plex says is playing.
 async function bedtimeFire() {
   mn.bedAt = 0; saveMn();
@@ -2202,7 +2213,7 @@ function renderMovieNight() {
     ${poster(next.title)}
     <h2>${esc(next.title)}</h2>
     <div class="countdown" id="mn-count" aria-live="off"></div>
-    <label class="f" style="color:#fff">Starts at <input type="time" id="mn-time" value="${esc(mn.time)}" style="width:auto"></label>
+    <label class="f" style="color:#fff">${state.readOnly ? "" : `Date <input type="date" id="mn-date" value="${esc(next.night || "")}" style="width:auto"> `}Starts at <input type="time" id="mn-time" value="${esc(mn.time)}" style="width:auto"></label>
     <div class="sub mono" style="color:rgb(255 255 255 / .75)">${esc([next.runtime || d.r ? (next.runtime || d.r) + " min" : "", d.nz ? "NZ " + d.nz : d.c || "", (next.runtime || d.r) ? "finishes about " + clock(new Date(when.getTime() + (next.runtime || d.r) * 60000)) : ""].filter(Boolean).join(" · "))}</div>
     ${d.t ? whereLine(d, true) : onPlex(next.title, next.year, "movie") ? `<div class="where">${ICON_PLAY}${PLEX_NAME}</div>` : ""}
     <div class="row" style="justify-content:center">${onPlex(next.title, next.year, "movie") ? plexLink(next.title, next.year) : ""}${trailerLink(next.title, next.year || d.y, "small")}${(() => { const x = onPlex(next.title, next.year, "movie"); return x ? hereLink(x).replace("inline", "small") : ""; })()}</div>
@@ -2211,6 +2222,7 @@ function renderMovieNight() {
     <div class="snacks"><span class="label">Get ready</span>${SNACKS.map((x, i) => `<label class="${mn.done[i] ? "done" : ""}"><input type="checkbox" data-act="mn-snack" data-i="${i}" ${mn.done[i] ? "checked" : ""}><span>${x}</span></label>`).join("")}</div>
   </div>`;
   $("#mn-time").onchange = (e) => { mn.time = e.target.value || "19:00"; saveMn(); renderMovieNight(); };
+  const md = $("#mn-date"); if (md) md.onchange = async (e) => { if (e.target.value && e.target.value !== next.night) { await moveNight(next, e.target.value); renderMovieNight(); } };
   clearInterval(mnTimer); tick(); mnTimer = setInterval(tick, 1000);
 }
 function openMovieNight() { $("#movienight")?.remove(); const el = document.createElement("div"); el.id = "movienight"; el.className = "overlay"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Movie night"); document.body.appendChild(el); renderMovieNight(); }
@@ -3513,8 +3525,16 @@ document.addEventListener("click", async (e) => {
       if (current && current.id !== id) await store.update(`movies/${current.id}`, { status: "pool", night: null, pickedBy: null });
       state.open = null;
       await store.update(`movies/${id}`, { status: "next", night, pickedBy: picker()?.id || null });
+      rememberDay(night);
       toast(`${item.title} is booked for ${fmtDate(night) || "movie night"}`);
       if (conn.autoCal && night) addToGoogle(item.title + " (movie night)", night, mn.time, Number(item.runtime) || WATCH_INFO[norm(item.title)]?.r || 120, "Movie night: " + item.title);
+      break;
+    }
+    case "move-night": {
+      const night = $("#night-" + id)?.value || "";
+      if (!night) { toast("Pick a date first"); break; }
+      state.open = null;
+      await moveNight(item, night);
       break;
     }
     case "unnext": await store.update(`movies/${id}`, { status: "pool", night: null, pickedBy: null }); break;
