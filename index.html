@@ -2932,7 +2932,7 @@ document.addEventListener("click", async (e) => {
     case "lv-open": openLive(); break;
     case "lv-close": $("#livevote")?.remove(); break;
     case "lv-switch": e.preventDefault(); lvMe = null; renderLive(); break;
-    case "lv-me": lvMe = b.dataset.who; try { localStorage.setItem(LV_ME, lvMe); } catch {} renderLive(); break;
+    case "lv-me": lvMe = b.dataset.who; try { localStorage.setItem(LV_ME, lvMe); } catch {} savePrefs({ me: lvMe }); renderLive(); break;
     case "lv-yes": case "lv-no": {
       const L = state.live; if (!L || !lvMe) return;
       const cur = state.liveVotes[lvMe]?.sid === L.sid ? state.liveVotes[lvMe] : { sid: L.sid, yes: [], no: [] };
@@ -3368,7 +3368,32 @@ function renderTour() {
     <div class="row">${tour.i ? `<button type="button" data-act="tour-prev">Back</button>` : ""}<button type="button" class="primary" data-act="${tour.i < steps.length - 1 ? "tour-next" : "tour-end"}">${tour.i < steps.length - 1 ? "Next" : "Let's go"}</button></div></div>`;
 }
 function openTour() { $("#tour")?.remove(); tour.i = 0; const el = document.createElement("div"); el.id = "tour"; el.className = "overlay"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Quick tour"); document.body.appendChild(el); renderTour(); }
-function maybeTour() { try { if (!localStorage.getItem(TOUR_KEY)) setTimeout(() => { if (!$("#tour")) openTour(); }, matchMedia("(prefers-reduced-motion: reduce)").matches || disp.calm ? 200 : 2000); } catch {} }
+/* On keyissue.app, "tour seen" and "who are you" are also kept with the signed-in person, not only in
+   this browser: pages shown inside another app (Home Screen app, Home Assistant, the desktop app) or
+   Safari can lose this browser's storage, which made the tour come back every time. */
+const myPrefs = (() => { let p = null; return () => (p ||= (async () => {
+  try {
+    if (!window.claude || !window.claude.__kia) return null;
+    const [db, user] = await Promise.all([window.claude.use("db"), window.claude.use("user")]);
+    const id = db && user ? await user.id() : null;
+    return id ? db.doc(`data/users/${id}/popcorn`) : null;
+  } catch { return null; }
+})()); })();
+async function savePrefs(patch) {
+  try { const ref = await myPrefs(); if (!ref) return; const s = await ref.get(); await (s.exists ? ref.update(patch) : ref.set(patch)); } catch {}
+}
+function markTourSeen() { try { localStorage.setItem(TOUR_KEY, "1"); } catch {} savePrefs({ tourSeen: true }); }
+async function maybeTour() {
+  try { if (localStorage.getItem(TOUR_KEY)) return; } catch {}
+  let seen = false;
+  try {
+    const ref = await myPrefs(), s = ref ? await ref.get() : null, d = s && s.exists ? s.data() : null;
+    if (d && d.me && !lvMe) { lvMe = d.me; try { localStorage.setItem(LV_ME, lvMe); } catch {} render(); }
+    seen = !!(d && d.tourSeen);
+  } catch {}
+  if (seen) { try { localStorage.setItem(TOUR_KEY, "1"); } catch {} return; }
+  setTimeout(() => { if (!$("#tour")) { openTour(); markTourSeen(); } }, matchMedia("(prefers-reduced-motion: reduce)").matches || disp.calm ? 200 : 2000);
+}
 
 /* ---------- Today screen ---------- */
 function renderToday() {
@@ -3415,8 +3440,8 @@ document.addEventListener("click", async (e) => {
     case "tour-open": openTour(); break;
     case "tour-next": tour.i++; renderTour(); break;
     case "tour-prev": tour.i = Math.max(0, tour.i - 1); renderTour(); break;
-    case "tour-me": lvMe = b.dataset.who; try { localStorage.setItem(LV_ME, lvMe); } catch {} renderTour(); break;
-    case "tour-end": $("#tour")?.remove(); try { localStorage.setItem(TOUR_KEY, "1"); } catch {} render(); break;
+    case "tour-me": lvMe = b.dataset.who; try { localStorage.setItem(LV_ME, lvMe); } catch {} savePrefs({ me: lvMe }); renderTour(); break;
+    case "tour-end": $("#tour")?.remove(); markTourSeen(); render(); break;
     case "dp-scale": disp.scale = Number(b.dataset.k); saveDisp(); renderDisplay(); break;
     case "bk-save": {
       const data = JSON.stringify(backupData(), null, 2), filename = `popcorn-parks-backup-${todayISO()}.json`;
